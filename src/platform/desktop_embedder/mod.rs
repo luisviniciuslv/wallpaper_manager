@@ -1,6 +1,6 @@
-pub mod windows;
-pub mod linux;
 pub mod fallback;
+pub mod linux;
+pub mod windows;
 
 pub trait DesktopEmbedder: Send + Sync {
     fn embed_window(&self, window_handle: isize) -> Result<(), &'static str>;

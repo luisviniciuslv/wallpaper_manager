@@ -1,12 +1,12 @@
-﻿pub struct FullscreenDetector;
+pub struct FullscreenDetector;
 
 impl FullscreenDetector {
     #[cfg(target_os = "windows")]
     pub fn is_foreground_fullscreen() -> bool {
         use windows::Win32::Foundation::RECT;
         use windows::Win32::UI::WindowsAndMessaging::{
-            GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindowLongW, GetWindowRect,
-            GWL_STYLE, SM_CXSCREEN, SM_CYSCREEN, WS_CAPTION, WS_POPUP,
+            GWL_STYLE, GetClassNameW, GetForegroundWindow, GetSystemMetrics, GetWindowLongW,
+            GetWindowRect, SM_CXSCREEN, SM_CYSCREEN, WS_CAPTION, WS_POPUP,
         };
 
         unsafe {

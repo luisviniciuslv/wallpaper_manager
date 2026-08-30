@@ -1,14 +1,13 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use tokio::sync::mpsc;
-use std::time::Duration;
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+use tokio::sync::mpsc;
 
-use crate::embedder;
-use crate::ipc::{start_ipc_server, DaemonCommand};
-use crate::occlusion::is_desktop_visible;
-use crate::media_handler::{process_daemon_command, MediaSource};
-use crate::monitor::get_monitors;
+use crate::app::ipc_server::{DaemonCommand, start_ipc_server};
+use crate::platform::desktop_embedder;
+use crate::platform::visibility::is_desktop_visible;
+use crate::rendering::playback_manager::{MediaSource, process_daemon_command};
 
 pub async fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
     println!("Daemon started. Preparing desktop injection...");
@@ -17,22 +16,31 @@ pub async fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
     // Permite que qualquer processo principal ganhe prioridade na GPU antes do WorkerW
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
 
-    let hwnd = match embedder::attach_desktop_window() {
+    let hwnd = match desktop_embedder::attach_desktop_window() {
         Ok(h) => h,
         Err(e) => return Err(format!("Failed to inject window: {}", e).into()),
     };
 
     println!("Injected into WorkerW successfully!");
-    
-    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN};
+
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+        SM_YVIRTUALSCREEN,
+    };
     let w = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) } as u32;
     let h = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) } as u32;
     let offset_x = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
     let offset_y = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
 
-    let mut renderer = crate::renderer::WgpuRenderer::new_for_hwnd(hwnd.0 as isize, offset_x, offset_y, w, h)
-        .await
-        .expect("Failed to initialize WGPU renderer");
+    let mut renderer = crate::rendering::engine::WgpuRenderer::new_for_hwnd(
+        hwnd.0 as isize,
+        offset_x,
+        offset_y,
+        w,
+        h,
+    )
+    .await
+    .expect("Failed to initialize WGPU renderer");
     println!("WGPU 2D Renderer initialized.");
 
     let (tx, mut rx) = mpsc::channel::<DaemonCommand>(32);
@@ -43,11 +51,13 @@ pub async fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
     let mut fps_interval = tokio::time::interval(Duration::from_millis(16)); // ~60fps
     let mut sources: HashMap<String, MediaSource> = HashMap::new();
     let mut monitor_paths: HashMap<u32, String> = HashMap::new();
-    let mut cfg = crate::config::AppConfig::load();
+    let mut cfg = crate::core::config::AppConfig::load();
     let mut needs_reload = false;
 
     for (id, path) in &cfg.media_paths {
-        let _ = tx.send(DaemonCommand::SetImage(path.clone(), Some(*id))).await;
+        let _ = tx
+            .send(DaemonCommand::SetImage(path.clone(), Some(*id), None))
+            .await;
     }
 
     loop {
@@ -57,32 +67,52 @@ pub async fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
 
         if !is_desktop_visible() {
             // Extreme RAM economy mode: drop the media source if occluded
-            if cfg.unload_on_occlusion && (!sources.is_empty() || !monitor_paths.is_empty()) {
-                sources.clear();
-                monitor_paths.clear();
-                renderer.clear_monitors();
+            let has_animated_sources = sources
+                .values()
+                .any(|s| matches!(s, MediaSource::Video(_) | MediaSource::Gif(_)));
+            if cfg.unload_on_occlusion && has_animated_sources {
+                // Replace animated sources with a static frame to save RAM but keep the image
+                let mut static_replacements = Vec::new();
+                for (path, source) in sources.iter_mut() {
+                    if let MediaSource::Video(player) = source {
+                        if let Some(img) = player.get_current_image() {
+                            static_replacements.push((path.clone(), img.clone()));
+                        }
+                    } else if let MediaSource::Gif(player) = source {
+                        static_replacements.push((path.clone(), player.force_get_image().clone()));
+                    }
+                }
+
+                for (path, img) in static_replacements {
+                    sources.insert(path, MediaSource::Static(img));
+                }
+
                 needs_reload = true;
-                println!("Unloading all media from RAM due to occlusion (economy mode active).");
-                
+                println!("Unloading media players from RAM (economy mode). Keeping static frames.");
+
                 // Força o Windows a esvaziar o cache de páginas do processo para derrubar a RAM real
                 unsafe {
-                    use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+                    use windows::Win32::System::Threading::{
+                        GetCurrentProcess, SetProcessWorkingSetSize,
+                    };
                     let _ = SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX);
                 }
             }
 
             // Sleep longer (200ms) to ensure 0% CPU usage
             tokio::time::sleep(Duration::from_millis(200)).await;
-            
+
             // Keep processing IPC messages so we don't block new commands
             while let Ok(cmd) = rx.try_recv() {
-                if let DaemonCommand::Config(ref k, ref v) = cmd {
+                if let DaemonCommand::Config(ref k, ref v, _) = cmd {
                     if k == "unload-ram" {
                         cfg.unload_on_occlusion = v == "true";
                     }
                 }
                 let mut is_playing = false;
-                if !process_daemon_command(cmd, &mut renderer, &mut sources, &mut monitor_paths).await {
+                if !process_daemon_command(cmd, &mut renderer, &mut sources, &mut monitor_paths)
+                    .await
+                {
                     is_running.store(false, Ordering::Relaxed);
                     break;
                 }
@@ -98,16 +128,22 @@ pub async fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
             continue;
         } else if needs_reload {
             needs_reload = false;
-            cfg = crate::config::AppConfig::load(); // Reload config in case it was updated by another process
+            cfg = crate::core::config::AppConfig::load(); // Reload config in case it was updated by another process
             for (id, path) in &cfg.media_paths {
                 println!("Reloading media from disk for monitor {}...", id);
-                let _ = tx.send(DaemonCommand::SetImage(path.clone(), Some(*id))).await;
+                // Remove the static frame from sources so SetImage forces a full reload
+                sources.remove(path);
+                let _ = tx
+                    .send(DaemonCommand::SetImage(path.clone(), Some(*id), None))
+                    .await;
             }
         }
 
         // Win32 message pump so the window doesn't freeze
         unsafe {
-            use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE};
+            use windows::Win32::UI::WindowsAndMessaging::{
+                DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
+            };
             let mut msg = MSG::default();
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
                 let _ = TranslateMessage(&msg);
@@ -116,9 +152,9 @@ pub async fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
         }
 
         while let Ok(cmd) = rx.try_recv() {
-            crate::logger::log(&format!("Received command: {:?}", cmd));
+            crate::core::logger::log(&format!("Received command: {:?}", cmd));
             if !process_daemon_command(cmd, &mut renderer, &mut sources, &mut monitor_paths).await {
-                crate::logger::log("Daemon stopping due to command return false");
+                crate::core::logger::log("Daemon stopping due to command return false");
                 is_running.store(false, Ordering::Relaxed);
                 break;
             }
@@ -129,7 +165,7 @@ pub async fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
                 // Update animated sources
                 for (path, source) in sources.iter_mut() {
                     let mut img_to_update = None;
-                    
+
                     if let MediaSource::Video(player) = source {
                         img_to_update = player.get_current_image();
                     } else if let MediaSource::Gif(player) = source {
@@ -137,7 +173,7 @@ pub async fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
                     }
 
                     if let Some(img) = img_to_update {
-                        let monitors = crate::monitor::get_monitors();
+                        let monitors = crate::platform::display::get_monitors();
                         for (mon_id, mon_path) in monitor_paths.iter() {
                             if mon_path == path {
                                 if let Some(mon_info) = monitors.get(mon_id) {
@@ -162,7 +198,9 @@ pub async fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
 
     // Force Windows to refresh the desktop wallpaper and clean up the empty WorkerW
     unsafe {
-        use windows::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_SETDESKWALLPAPER, SPIF_UPDATEINIFILE};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SPI_SETDESKWALLPAPER, SPIF_UPDATEINIFILE, SystemParametersInfoW,
+        };
         let _ = SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, None, SPIF_UPDATEINIFILE);
     }
 

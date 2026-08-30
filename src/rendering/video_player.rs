@@ -86,6 +86,7 @@ pub struct VideoPlayer {
     current_image: Arc<Mutex<DynamicImage>>,
     speed_multiplier: Arc<AtomicU32>,
     is_running: Arc<AtomicBool>,
+    has_first_frame: Arc<AtomicBool>,
     _thread: Option<std::thread::JoinHandle<()>>,
     local_copy: DynamicImage,
 }
@@ -113,28 +114,30 @@ impl VideoPlayer {
         use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
         use windows::core::{Interface, PCWSTR};
 
-        crate::logger::log(&format!("Initializing VideoPlayer for: {}", path));
+        crate::core::logger::log(&format!("Initializing VideoPlayer for: {}", path));
 
         let path_wide: Vec<u16> = OsStr::new(path)
             .encode_wide()
             .chain(std::iter::once(0))
             .collect();
-        let url_string = String::from_utf16_lossy(&path_wide);
+        let _url_string = String::from_utf16_lossy(&path_wide);
 
         // Setup initial image
         let current_image = Arc::new(Mutex::new(DynamicImage::new_rgba8(1920, 1080)));
         let is_running = Arc::new(AtomicBool::new(true));
+        let has_first_frame = Arc::new(AtomicBool::new(false));
         let speed_multiplier = Arc::new(AtomicU32::new(100)); // 1.0 = 100
 
         let img_clone = current_image.clone();
         let running_clone = is_running.clone();
+        let first_frame_clone = has_first_frame.clone();
         let speed_clone = speed_multiplier.clone();
         let path_string = path.to_string();
 
         let thread = std::thread::spawn(move || unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             if let Err(e) = MFStartup(MF_VERSION, 0) {
-                crate::logger::log(&format!("Thread MFStartup failed: {:?}", e));
+                crate::core::logger::log(&format!("Thread MFStartup failed: {:?}", e));
                 return;
             }
 
@@ -154,16 +157,32 @@ impl VideoPlayer {
             let attributes = attributes.unwrap();
             let _ = attributes.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1);
 
-            crate::logger::log("Thread Creating SourceReaderFromURL");
+            crate::core::logger::log("Thread Creating SourceReaderFromURL");
             let reader_result = MFCreateSourceReaderFromURL(url, Some(&attributes));
             if reader_result.is_err() {
-                crate::logger::log(&format!(
+                crate::core::logger::log(&format!(
                     "Thread MFCreateSourceReaderFromURL failed: {:?}",
                     reader_result.err()
                 ));
                 return;
             }
             let reader = reader_result.unwrap();
+
+            let mut width = 0;
+            let mut height = 0;
+
+            // Try to get native dimensions before setting RGB32
+            if let Ok(native_type) =
+                reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0)
+            {
+                if let Ok(size) = native_type
+                    .cast::<IMFAttributes>()
+                    .and_then(|attr| attr.GetUINT64(&MF_MT_FRAME_SIZE))
+                {
+                    width = (size >> 32) as u32;
+                    height = (size & 0xFFFFFFFF) as u32;
+                }
+            }
 
             let media_type = match MFCreateMediaType() {
                 Ok(mt) => mt,
@@ -178,27 +197,14 @@ impl VideoPlayer {
                 &media_type,
             );
 
-            let mut width = 1920;
-            let mut height = 1080;
-            if let Ok(actual_media_type) =
-                reader.GetCurrentMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32)
-            {
-                if let Ok(size) = actual_media_type
-                    .cast::<IMFAttributes>()
-                    .and_then(|attr| attr.GetUINT64(&MF_MT_FRAME_SIZE))
-                {
-                    width = (size >> 32) as u32;
-                    height = (size & 0xFFFFFFFF) as u32;
-                }
-            }
-
+            // Fallback if native type failed
             if width == 0 || height == 0 {
                 width = 1920;
                 height = 1080;
             }
 
             *img_clone.lock().unwrap() = DynamicImage::new_rgba8(width, height);
-            crate::logger::log(&format!("Thread Video setup done: {}x{}", width, height));
+            crate::core::logger::log(&format!("Thread Video setup done: {}x{}", width, height));
 
             let mut local_image = DynamicImage::new_rgba8(width, height);
 
@@ -218,7 +224,7 @@ impl VideoPlayer {
                 );
 
                 if result.is_err() {
-                    crate::logger::log("Thread ReadSample error, breaking");
+                    crate::core::logger::log("Thread ReadSample error, breaking");
                     break;
                 }
 
@@ -252,6 +258,12 @@ impl VideoPlayer {
                                     }
                                 }
                                 decoded = true;
+                            } else {
+                                crate::core::logger::log(&format!(
+                                    "Thread Warning: Slice len {} is smaller than expected {}",
+                                    slice.len(),
+                                    expected_len
+                                ));
                             }
                             let _ = buffer.Unlock();
                         }
@@ -260,6 +272,7 @@ impl VideoPlayer {
 
                 if decoded {
                     *img_clone.lock().unwrap() = local_image.clone();
+                    first_frame_clone.store(true, Ordering::Relaxed);
                     let speed_val = speed_clone.load(Ordering::Relaxed) as f32 / 100.0;
                     let delay = (33.0 / speed_val.max(0.1)) as u64;
                     std::thread::sleep(Duration::from_millis(delay));
@@ -267,13 +280,14 @@ impl VideoPlayer {
                     std::thread::sleep(Duration::from_millis(1));
                 }
             }
-            crate::logger::log("Video decode thread exiting");
+            crate::core::logger::log("Video decode thread exiting");
         });
 
         Ok(Self {
             current_image,
             speed_multiplier,
             is_running,
+            has_first_frame,
             _thread: Some(thread),
             local_copy: DynamicImage::new_rgba8(1920, 1080),
         })
@@ -285,6 +299,9 @@ impl VideoPlayer {
     }
 
     pub fn get_current_image(&mut self) -> Option<&DynamicImage> {
+        if !self.has_first_frame.load(Ordering::Relaxed) {
+            return None;
+        }
         if let Ok(guard) = self.current_image.lock() {
             self.local_copy = guard.clone();
         }
