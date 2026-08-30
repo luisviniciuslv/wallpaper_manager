@@ -1,9 +1,9 @@
-﻿use crate::core::{EngineStatus, SourceType, WallCharacterCommand};
+use crate::core::{EngineStatus, SourceType, WallCharacterCommand};
 use crate::renderer::sources::shader::presets::PRESET_CYBER_NEBULA_WGSL;
 use eframe::egui;
 use std::sync::mpsc::Receiver as StdReceiver;
 use tokio::sync::mpsc::Sender;
-use super::tabs::{show_images_tab, show_shaders_tab, show_video_tab, show_settings_tab};
+use super::tabs::{show_images_tab, show_shaders_tab, show_video_tab, show_settings_tab, show_models_tab};
 
 #[derive(PartialEq, Eq)]
 pub enum ActiveTab {
@@ -11,6 +11,7 @@ pub enum ActiveTab {
     Shaders,
     Video,
     Settings,
+    Models,
 }
 
 pub struct WallCharacterApp {
@@ -114,6 +115,7 @@ impl eframe::App for WallCharacterApp {
                 ui.selectable_value(&mut self.active_tab, ActiveTab::Images, "🖼️ Images");
                 ui.selectable_value(&mut self.active_tab, ActiveTab::Shaders, "✨ WGSL Shaders & 3D");
                 ui.selectable_value(&mut self.active_tab, ActiveTab::Video, "🎥 Video Stream");
+                ui.selectable_value(&mut self.active_tab, ActiveTab::Models, "👾 3D Models");
                 ui.selectable_value(&mut self.active_tab, ActiveTab::Settings, "⚙️ Settings");
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -151,6 +153,7 @@ impl eframe::App for WallCharacterApp {
                     ActiveTab::Shaders => show_shaders_tab(self, ui),
                     ActiveTab::Video => show_video_tab(self, ui),
                     ActiveTab::Settings => show_settings_tab(self, ui),
+                    ActiveTab::Models => show_models_tab(self, ui),
                 }
             });
         });

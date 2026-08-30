@@ -1,4 +1,4 @@
-﻿#![cfg(target_os = "windows")]
+#![cfg(target_os = "windows")]
 
 use super::DesktopEmbedder;
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT, WPARAM};
@@ -101,8 +101,13 @@ impl DesktopEmbedder for WindowsEmbedder {
                 eprintln!("WindowsEmbedder: SetParent returned an error");
             }
 
-            let width = GetSystemMetrics(SM_CXSCREEN).max(1920);
-            let height = GetSystemMetrics(SM_CYSCREEN).max(1080);
+            use windows::Win32::UI::WindowsAndMessaging::{
+                SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN
+            };
+            let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            let width = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1920);
+            let height = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1080);
 
             let insert_after = if final_parent == target_worker {
                 HWND_TOP
@@ -112,14 +117,15 @@ impl DesktopEmbedder for WindowsEmbedder {
                 HWND_BOTTOM
             };
 
+            use windows::Win32::UI::WindowsAndMessaging::{SWP_NOSIZE, SWP_NOMOVE};
             let _ = SetWindowPos(
                 hwnd,
                 insert_after,
                 0,
                 0,
-                width,
-                height,
-                SWP_SHOWWINDOW | SWP_FRAMECHANGED | SWP_NOACTIVATE,
+                0,
+                0,
+                SWP_SHOWWINDOW | SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
             );
 
             let _ = ShowWindow(hwnd, SW_SHOW);
@@ -143,7 +149,10 @@ impl DesktopEmbedder for WindowsEmbedder {
         }
 
         unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN};
             let parent = GetParent(hwnd);
+            let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
             let (width, height) = if let Ok(p) = parent {
                 if !p.0.is_null() {
                     let mut rect = RECT::default();
@@ -162,14 +171,15 @@ impl DesktopEmbedder for WindowsEmbedder {
                 (w, h)
             };
 
+            use windows::Win32::UI::WindowsAndMessaging::{SWP_NOSIZE, SWP_NOMOVE};
             let _ = SetWindowPos(
                 hwnd,
                 HWND_TOP,
                 0,
                 0,
-                width,
-                height,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+                0,
+                0,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE,
             );
         }
         Ok(())
@@ -269,16 +279,21 @@ pub fn attach_desktop_window() -> Result<HWND, &'static str> {
             let _ = RegisterClassExW(&wnd_class);
         }
 
-        let width = GetSystemMetrics(SM_CXSCREEN).max(1920);
-        let height = GetSystemMetrics(SM_CYSCREEN).max(1080);
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN
+        };
+        let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let width = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1920);
+        let height = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1080);
 
         let hwnd = CreateWindowExW(
             WS_EX_TOOLWINDOW,
             class_name,
             w!("Wall Character Background"),
             WS_POPUP | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
-            0,
-            0,
+            x,
+            y,
             width,
             height,
             None,
@@ -301,14 +316,15 @@ pub fn attach_desktop_window() -> Result<HWND, &'static str> {
             HWND_BOTTOM
         };
 
+        use windows::Win32::UI::WindowsAndMessaging::{SWP_NOSIZE, SWP_NOMOVE};
         let _ = SetWindowPos(
             hwnd,
             insert_after,
             0,
             0,
-            width,
-            height,
-            SWP_SHOWWINDOW | SWP_FRAMECHANGED | SWP_NOACTIVATE,
+            0,
+            0,
+            SWP_SHOWWINDOW | SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
         );
 
         if !finder.defview_parent.0.is_null() {
