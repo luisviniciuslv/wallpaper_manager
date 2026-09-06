@@ -79,7 +79,9 @@ impl OsBehavior for Windows10Behavior {
             use windows::Win32::UI::HiDpi::{
                 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
             };
-            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            if !SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).is_ok() {
+                let _ = windows::Win32::UI::WindowsAndMessaging::SetProcessDPIAware();
+            }
         }
     }
 
@@ -100,7 +102,9 @@ impl OsBehavior for Windows11Behavior {
             use windows::Win32::UI::HiDpi::{
                 DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
             };
-            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            if !SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).is_ok() {
+                let _ = windows::Win32::UI::WindowsAndMessaging::SetProcessDPIAware();
+            }
         }
     }
 

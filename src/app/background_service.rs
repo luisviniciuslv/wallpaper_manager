@@ -55,10 +55,35 @@ pub async fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
     let mut needs_reload = false;
 
     for (id, path) in &cfg.media_paths {
-        let _ = tx
-            .send(DaemonCommand::SetImage(path.clone(), Some(*id), None))
-            .await;
+        if path.starts_with("SHADER|") {
+            let parts: Vec<&str> = path.split('|').collect();
+            if parts.len() >= 11 {
+                if let (Ok(mode), Ok(speed), Ok(scale), Ok(complexity), Ok(intensity), Ok(rotation), Ok(offset_x), Ok(offset_y)) = (
+                    parts[1].parse::<u32>(), parts[2].parse::<f32>(), parts[3].parse::<f32>(), parts[4].parse::<f32>(),
+                    parts[5].parse::<f32>(), parts[6].parse::<f32>(), parts[7].parse::<f32>(), parts[8].parse::<f32>()
+                ) {
+                    let parse_color = |s: &str| -> Option<[f32; 3]> {
+                        let c: Vec<f32> = s.split(',').filter_map(|x| x.parse::<f32>().ok()).collect();
+                        if c.len() == 3 { Some([c[0], c[1], c[2]]) } else { None }
+                    };
+                    if let (Some(ca), Some(cb)) = (parse_color(parts[9]), parse_color(parts[10])) {
+                        let _ = tx.send(DaemonCommand::SetShader(mode, speed, scale, complexity, intensity, rotation, offset_x, offset_y, ca, cb, Some(*id), None)).await;
+                    }
+                }
+            }
+        } else if path.starts_with("CUSTOM_SHADER|") {
+            let parts: Vec<&str> = path.split('|').collect();
+            if parts.len() >= 2 {
+                let _ = tx.send(DaemonCommand::SetCustomShader(parts[1].to_string(), Some(*id), None)).await;
+            }
+        } else {
+            let _ = tx
+                .send(DaemonCommand::SetImage(path.clone(), Some(*id), None))
+                .await;
+        }
     }
+
+    let start_time = std::time::Instant::now();
 
     loop {
         if !is_running.load(Ordering::Relaxed) {
@@ -69,7 +94,7 @@ pub async fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
             // Extreme RAM economy mode: drop the media source if occluded
             let has_animated_sources = sources
                 .values()
-                .any(|s| matches!(s, MediaSource::Video(_) | MediaSource::Gif(_)));
+                .any(|s| matches!(s, MediaSource::Video(_) | MediaSource::Gif(_) | MediaSource::Shader(_, _)));
             if cfg.unload_on_occlusion && has_animated_sources {
                 // Replace animated sources with a static frame to save RAM but keep the image
                 let mut static_replacements = Vec::new();
@@ -117,7 +142,7 @@ pub async fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
                     break;
                 }
                 for source in sources.values() {
-                    if let MediaSource::Video(_) | MediaSource::Gif(_) = source {
+                    if matches!(source, MediaSource::Video(_) | MediaSource::Gif(_) | MediaSource::Shader(_, _)) {
                         is_playing = true;
                     }
                 }
@@ -133,9 +158,33 @@ pub async fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
                 println!("Reloading media from disk for monitor {}...", id);
                 // Remove the static frame from sources so SetImage forces a full reload
                 sources.remove(path);
-                let _ = tx
-                    .send(DaemonCommand::SetImage(path.clone(), Some(*id), None))
-                    .await;
+                
+                if path.starts_with("SHADER|") {
+                    let parts: Vec<&str> = path.split('|').collect();
+                    if parts.len() >= 11 {
+                        if let (Ok(mode), Ok(speed), Ok(scale), Ok(complexity), Ok(intensity), Ok(rotation), Ok(offset_x), Ok(offset_y)) = (
+                            parts[1].parse::<u32>(), parts[2].parse::<f32>(), parts[3].parse::<f32>(), parts[4].parse::<f32>(),
+                            parts[5].parse::<f32>(), parts[6].parse::<f32>(), parts[7].parse::<f32>(), parts[8].parse::<f32>()
+                        ) {
+                            let parse_color = |s: &str| -> Option<[f32; 3]> {
+                                let c: Vec<f32> = s.split(',').filter_map(|x| x.parse::<f32>().ok()).collect();
+                                if c.len() == 3 { Some([c[0], c[1], c[2]]) } else { None }
+                            };
+                            if let (Some(ca), Some(cb)) = (parse_color(parts[9]), parse_color(parts[10])) {
+                                let _ = tx.send(DaemonCommand::SetShader(mode, speed, scale, complexity, intensity, rotation, offset_x, offset_y, ca, cb, Some(*id), None)).await;
+                            }
+                        }
+                    }
+                } else if path.starts_with("CUSTOM_SHADER|") {
+                    let parts: Vec<&str> = path.split('|').collect();
+                    if parts.len() >= 2 {
+                        let _ = tx.send(DaemonCommand::SetCustomShader(parts[1].to_string(), Some(*id), None)).await;
+                    }
+                } else {
+                    let _ = tx
+                        .send(DaemonCommand::SetImage(path.clone(), Some(*id), None))
+                        .await;
+                }
             }
         }
 
@@ -179,6 +228,26 @@ pub async fn run_daemon() -> Result<(), Box<dyn std::error::Error>> {
                                 if let Some(mon_info) = monitors.get(mon_id) {
                                     renderer.update_texture_for_monitor(*mon_id, img, mon_info.x, mon_info.y, mon_info.width, mon_info.height);
                                 }
+                            }
+                        }
+                    }
+                }
+                
+                let current_time = start_time.elapsed().as_secs_f32();
+                for mon in renderer.monitors.values_mut() {
+                    if mon.is_shader {
+                        // Find the speed in sources by path
+                        // Wait, it's easier to just pass the time to the uniform directly
+                        // We need the speed from the source. The source path is monitor_paths[mon_id].
+                        // Since we don't have mon_id here, we'll just update it in a separate loop
+                    }
+                }
+                
+                for (mon_id, path) in monitor_paths.iter() {
+                    if let Some(MediaSource::Shader(_, speed)) = sources.get(path) {
+                        if let Some(mon_render_data) = renderer.monitors.get_mut(mon_id) {
+                            if let Some(u) = &mut mon_render_data.shader_uniforms {
+                                u.time = current_time * speed;
                             }
                         }
                     }

@@ -265,6 +265,7 @@ pub fn attach_desktop_window() -> Result<HWND, &'static str> {
                 lpfnWndProc: Some(window_proc),
                 hInstance: hinstance.into(),
                 lpszClassName: class_name,
+                hbrBackground: windows::Win32::Graphics::Gdi::HBRUSH(std::ptr::null_mut()),
                 ..Default::default()
             };
             let _ = RegisterClassExW(&wnd_class);

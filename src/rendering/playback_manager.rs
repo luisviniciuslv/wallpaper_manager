@@ -7,6 +7,7 @@ pub enum MediaSource {
     Static(image::DynamicImage),
     Gif(crate::rendering::video_player::GifPlayer),
     Video(crate::rendering::video_player::VideoPlayer),
+    Shader(crate::rendering::engine::ShaderUniforms, f32), // (uniforms, speed)
 }
 
 pub async fn process_daemon_command(
@@ -204,6 +205,101 @@ pub async fn process_daemon_command(
             }
             sources.retain(|k, _| used_paths.contains(k));
         }
+        DaemonCommand::SetShader(mode, speed, scale, complexity, intensity, rotation, offset_x, offset_y, color_a, color_b, mon_id, resp_tx) => {
+            println!("Setting Procedural Shader (Mode: {})", mode);
+            if renderer.has_custom_shader {
+                if let Err(e) = renderer.reset_shader_pipeline().await {
+                    eprintln!("Failed to reset shader pipeline: {}", e);
+                }
+            }
+            let target_monitors = if let Some(id) = mon_id {
+                vec![id]
+            } else {
+                crate::platform::display::get_monitors().keys().copied().collect()
+            };
+
+            let mut uniforms = crate::rendering::engine::ShaderUniforms::default();
+            uniforms.mode = mode;
+            uniforms.scale = scale;
+            uniforms.complexity = complexity;
+            uniforms.intensity = intensity;
+            uniforms.rotation = rotation;
+            uniforms.offset_x = offset_x;
+            uniforms.offset_y = offset_y;
+            uniforms.color_a = color_a;
+            uniforms.color_b = color_b;
+
+            for mon in target_monitors {
+                let path = format!("SHADER_MON_{}", mon);
+                monitor_paths.insert(mon, path.clone());
+                sources.insert(path, MediaSource::Shader(uniforms, speed));
+
+                if let Some(mon_info) = crate::platform::display::get_monitors().get(&mon) {
+                    renderer.set_shader_for_monitor(
+                        mon,
+                        uniforms,
+                        mon_info.x,
+                        mon_info.y,
+                        mon_info.width,
+                        mon_info.height,
+                    );
+                }
+            }
+
+            if let Some(tx) = resp_tx {
+                let _ = tx.send(format!("Success: Shader mode {} applied.", mode));
+            }
+        }
+        DaemonCommand::SetCustomShader(path, mon_id, resp_tx) => {
+            println!("Loading custom shader from: {}", path);
+            match std::fs::read_to_string(&path) {
+                Ok(wgsl_code) => {
+                    match renderer.update_shader_pipeline(&wgsl_code).await {
+                        Ok(_) => {
+                            let target_monitors = if let Some(id) = mon_id {
+                                vec![id]
+                            } else {
+                                crate::platform::display::get_monitors().keys().copied().collect()
+                            };
+
+                            let mut uniforms = crate::rendering::engine::ShaderUniforms::default();
+                            uniforms.mode = 99; // Represents custom
+
+                            for mon in target_monitors {
+                                let mpath = format!("CUSTOM_SHADER|{}", path);
+                                monitor_paths.insert(mon, mpath.clone());
+                                sources.insert(mpath, MediaSource::Shader(uniforms, 1.0));
+
+                                if let Some(mon_info) = crate::platform::display::get_monitors().get(&mon) {
+                                    renderer.set_shader_for_monitor(
+                                        mon,
+                                        uniforms,
+                                        mon_info.x,
+                                        mon_info.y,
+                                        mon_info.width,
+                                        mon_info.height,
+                                    );
+                                }
+                            }
+
+                            if let Some(tx) = resp_tx {
+                                let _ = tx.send("Success: Custom shader applied.".to_string());
+                            }
+                        }
+                        Err(e) => {
+                            let msg = format!("Error: WGSL Compilation Failed: {}", e);
+                            eprintln!("{}", msg);
+                            if let Some(tx) = resp_tx { let _ = tx.send(msg); }
+                        }
+                    }
+                }
+                Err(e) => {
+                    let msg = format!("Error: Failed to read WGSL file: {}", e);
+                    eprintln!("{}", msg);
+                    if let Some(tx) = resp_tx { let _ = tx.send(msg); }
+                }
+            }
+        }
         DaemonCommand::SetSpeed(speed, mon_id, resp_tx) => {
             // Speed applies to all monitors playing the media that this monitor is playing
             let target_monitors = if let Some(id) = mon_id {
@@ -218,6 +314,7 @@ pub async fn process_daemon_command(
                         match source {
                             MediaSource::Gif(p) => p.set_speed(speed),
                             MediaSource::Video(p) => p.set_speed(speed),
+                            MediaSource::Shader(_, s) => *s = speed,
                             _ => {}
                         }
                     }

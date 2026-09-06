@@ -148,7 +148,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let _ = send_ipc_command(&cmd).await;
         }
         Some(Commands::Shader) => {
-            println!("Not implemented yet.");
+            if let Err(e) = crate::app::shader_gui::run() {
+                eprintln!("Error running shader GUI: {}", e);
+            }
         }
         Some(Commands::Clear { monitor_id }) => {
             let mon_str = monitor_id.unwrap_or_else(|| "ALL".to_string());
