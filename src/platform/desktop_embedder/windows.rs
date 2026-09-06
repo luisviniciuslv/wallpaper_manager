@@ -137,9 +137,13 @@ impl DesktopEmbedder for WindowsEmbedder {
                 | (WS_CLIPCHILDREN.0 as i32);
             let _ = SetWindowLongW(hwnd, GWL_STYLE, new_style);
 
+            use windows::Win32::UI::WindowsAndMessaging::{GWL_EXSTYLE, WS_EX_TRANSPARENT};
+            let current_ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+            let _ = SetWindowLongW(hwnd, GWL_EXSTYLE, current_ex_style | (WS_EX_TRANSPARENT.0 as i32));
+
             let prev_parent = SetParent(hwnd, final_parent);
             if prev_parent.is_err() {
-                eprintln!("WindowsEmbedder: SetParent returned an error");
+                log::error!("WindowsEmbedder: SetParent returned an error");
             }
 
             use windows::Win32::UI::WindowsAndMessaging::{
@@ -212,36 +216,27 @@ impl DesktopEmbedder for WindowsEmbedder {
                 (w, h)
             };
 
-            use windows::Win32::UI::WindowsAndMessaging::{SWP_NOMOVE, SWP_NOSIZE};
+            use windows::Win32::UI::WindowsAndMessaging::{SWP_NOZORDER, SWP_NOACTIVATE, SWP_SHOWWINDOW, SWP_FRAMECHANGED};
             let _ = SetWindowPos(
                 hwnd,
-                HWND_TOP,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE,
+                HWND(std::ptr::null_mut()), // ignored due to SWP_NOZORDER
+                _x,
+                _y,
+                _width,
+                _height,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
             );
         }
         Ok(())
     }
 }
 
-pub fn attach_desktop_window() -> Result<HWND, &'static str> {
+/// Step 1: Create the popup window (before WGPU init).
+/// WGPU will initialize on this window as a normal popup → fast DX12 init.
+pub fn create_wallpaper_window() -> Result<HWND, &'static str> {
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 
     unsafe {
-        let (progman, defview_parent, defview_hwnd, target_worker) =
-            get_wallpaper_worker_handles(500)?;
-
-        let final_parent = if !target_worker.0.is_null() {
-            target_worker
-        } else {
-            progman
-        };
-
-        let _ = ShowWindow(final_parent, SW_SHOW);
-
         static REGISTERED: AtomicBool = AtomicBool::new(false);
         let class_name = w!("WallCharacterBackgroundClass");
         let hinstance = GetModuleHandleW(None).map_err(|_| "Failed to get module handle")?;
@@ -253,8 +248,11 @@ pub fn attach_desktop_window() -> Result<HWND, &'static str> {
                 wparam: WPARAM,
                 lparam: LPARAM,
             ) -> windows::Win32::Foundation::LRESULT {
-                if msg == 0x0014 {
+                if msg == 0x0014 { // WM_ERASEBKGND
                     return windows::Win32::Foundation::LRESULT(1);
+                }
+                if msg == 0x0084 { // WM_NCHITTEST → HTTRANSPARENT (click-through)
+                    return windows::Win32::Foundation::LRESULT(-1isize as _);
                 }
                 unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
             }
@@ -295,6 +293,25 @@ pub fn attach_desktop_window() -> Result<HWND, &'static str> {
         )
         .map_err(|_| "Failed to create popup window")?;
 
+        eprintln!("[WIN32] Created popup window: {:?}", hwnd);
+        Ok(hwnd)
+    }
+}
+
+/// Step 2: After WGPU is initialized, embed the window into the desktop (WorkerW).
+pub fn embed_into_desktop(hwnd: HWND) -> Result<(), &'static str> {
+    unsafe {
+        let (progman, defview_parent, defview_hwnd, target_worker) =
+            get_wallpaper_worker_handles(500)?;
+
+        let final_parent = if !target_worker.0.is_null() {
+            target_worker
+        } else {
+            progman
+        };
+
+        let _ = ShowWindow(final_parent, SW_SHOW);
+
         let _prev_parent = SetParent(hwnd, final_parent);
 
         let current_style = GetWindowLongW(hwnd, GWL_STYLE);
@@ -325,6 +342,15 @@ pub fn attach_desktop_window() -> Result<HWND, &'static str> {
             let _ = UpdateWindow(defview_parent);
         }
 
-        Ok(hwnd)
+        eprintln!("[WIN32] Embedded into WorkerW. HWND={:?}, parent={:?}", hwnd, final_parent);
+        Ok(())
     }
 }
+
+/// Legacy wrapper kept for compatibility.
+pub fn attach_desktop_window() -> Result<HWND, &'static str> {
+    let hwnd = create_wallpaper_window()?;
+    embed_into_desktop(hwnd)?;
+    Ok(hwnd)
+}
+

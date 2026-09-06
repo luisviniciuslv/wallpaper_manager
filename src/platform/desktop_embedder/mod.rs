@@ -26,3 +26,13 @@ pub fn get_desktop_embedder() -> Box<dyn DesktopEmbedder> {
 pub fn attach_desktop_window() -> Result<::windows::Win32::Foundation::HWND, &'static str> {
     windows::attach_desktop_window()
 }
+
+#[cfg(target_os = "windows")]
+pub fn create_wallpaper_window() -> Result<::windows::Win32::Foundation::HWND, &'static str> {
+    windows::create_wallpaper_window()
+}
+
+#[cfg(target_os = "windows")]
+pub fn embed_into_desktop(hwnd: ::windows::Win32::Foundation::HWND) -> Result<(), &'static str> {
+    windows::embed_into_desktop(hwnd)
+}

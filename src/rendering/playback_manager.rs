@@ -7,7 +7,7 @@ pub enum MediaSource {
     Static(image::DynamicImage),
     Gif(crate::rendering::video_player::GifPlayer),
     Video(crate::rendering::video_player::VideoPlayer),
-    Shader(crate::rendering::engine::ShaderUniforms, f32), // (uniforms, speed)
+    Shader(crate::rendering::uniforms::ShaderUniforms, f32), // (uniforms, speed)
 }
 
 pub async fn process_daemon_command(
@@ -205,9 +205,9 @@ pub async fn process_daemon_command(
             }
             sources.retain(|k, _| used_paths.contains(k));
         }
-        DaemonCommand::SetShader(mode, speed, scale, complexity, intensity, rotation, offset_x, offset_y, color_a, color_b, mon_id, resp_tx) => {
+        DaemonCommand::SetShader(mode, speed, scale, complexity, intensity, rotation, offset_x, offset_y, color_a, color_b, glow, bloom, chromatic_aberration, mon_id, resp_tx) => {
             println!("Setting Procedural Shader (Mode: {})", mode);
-            if renderer.has_custom_shader {
+            if renderer.has_custom_shader() {
                 if let Err(e) = renderer.reset_shader_pipeline().await {
                     eprintln!("Failed to reset shader pipeline: {}", e);
                 }
@@ -218,16 +218,20 @@ pub async fn process_daemon_command(
                 crate::platform::display::get_monitors().keys().copied().collect()
             };
 
-            let mut uniforms = crate::rendering::engine::ShaderUniforms::default();
+            let mut uniforms = crate::rendering::uniforms::ShaderUniforms::default();
             uniforms.mode = mode;
+            uniforms.speed = speed;
             uniforms.scale = scale;
             uniforms.complexity = complexity;
             uniforms.intensity = intensity;
             uniforms.rotation = rotation;
             uniforms.offset_x = offset_x;
             uniforms.offset_y = offset_y;
-            uniforms.color_a = color_a;
-            uniforms.color_b = color_b;
+            uniforms.color_a = [color_a[0], color_a[1], color_a[2], 1.0];
+            uniforms.color_b = [color_b[0], color_b[1], color_b[2], 1.0];
+            uniforms.glow = glow;
+            uniforms.bloom = bloom;
+            uniforms.chromatic_aberration = chromatic_aberration;
 
             for mon in target_monitors {
                 let path = format!("SHADER_MON_{}", mon);
@@ -262,7 +266,7 @@ pub async fn process_daemon_command(
                                 crate::platform::display::get_monitors().keys().copied().collect()
                             };
 
-                            let mut uniforms = crate::rendering::engine::ShaderUniforms::default();
+                            let mut uniforms = crate::rendering::uniforms::ShaderUniforms::default();
                             uniforms.mode = 99; // Represents custom
 
                             for mon in target_monitors {

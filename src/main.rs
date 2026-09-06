@@ -54,9 +54,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         Some(Commands::Start) => {
             use std::os::windows::process::CommandExt;
+            let stderr_log = std::fs::File::create("C:\\scripts\\daemon_stderr.log")
+                .expect("Failed to open daemon stderr log");
+            let stdout_log = stderr_log.try_clone().expect("clone");
             std::process::Command::new(std::env::current_exe().unwrap())
                 .arg("daemon")
                 .creation_flags(0x08000000) // CREATE_NO_WINDOW
+                .stdout(stdout_log)
+                .stderr(stderr_log)
                 .spawn()
                 .expect("Failed to start daemon in background");
             println!("Daemon started in background.");

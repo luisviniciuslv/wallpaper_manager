@@ -2,10 +2,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use wgpu::util::DeviceExt;
+use crate::rendering::uniforms::ShaderUniforms;
+use crate::rendering::shader_manager::ShaderManager;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-struct Vertex {
+pub(crate) struct Vertex {
     position: [f32; 2],
     tex_coords: [f32; 2],
 }
@@ -44,40 +46,6 @@ pub struct MonitorRenderData {
     pub shader_uniforms: Option<ShaderUniforms>,
 }
 
-#[repr(C)]
-#[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-pub struct ShaderUniforms {
-    pub time: f32,       // 0..4
-    pub mode: u32,       // 4..8
-    pub resolution: [f32; 2], // 8..16
-    pub scale: f32,      // 16..20
-    pub complexity: f32, // 20..24
-    pub intensity: f32,  // 24..28
-    pub rotation: f32,   // 28..32
-    pub color_a: [f32; 3], // 32..44
-    pub offset_x: f32,     // 44..48
-    pub color_b: [f32; 3], // 48..60
-    pub offset_y: f32,     // 60..64
-}
-
-impl Default for ShaderUniforms {
-    fn default() -> Self {
-        Self {
-            time: 0.0,
-            mode: 0,
-            resolution: [800.0, 600.0],
-            scale: 1.0,
-            complexity: 5.0,
-            intensity: 1.0,
-            rotation: 0.0,
-            color_a: [0.1, 0.5, 0.9],
-            offset_x: 0.0,
-            color_b: [0.9, 0.2, 0.5],
-            offset_y: 0.0,
-        }
-    }
-}
-
 pub struct WgpuRenderer {
     surface: wgpu::Surface<'static>,
     pub device: wgpu::Device,
@@ -93,14 +61,14 @@ pub struct WgpuRenderer {
     pub uniform_buffer: wgpu::Buffer,
     pub uniform_bind_group_layout: wgpu::BindGroupLayout,
     pub uniform_bind_group: wgpu::BindGroup,
-    pub procedural_pipeline: wgpu::RenderPipeline,
+    pub shader_manager: ShaderManager,
 
     // Texture resources mapped by monitor ID
     pub monitors: HashMap<u32, MonitorRenderData>,
     pub surface_offset_x: i32,
     pub surface_offset_y: i32,
-    pub has_custom_shader: bool,
 }
+
 
 struct Win32WindowWrapper(isize);
 
@@ -125,6 +93,10 @@ impl raw_window_handle::HasDisplayHandle for Win32WindowWrapper {
 }
 
 impl WgpuRenderer {
+    pub fn has_custom_shader(&self) -> bool {
+        self.shader_manager.has_custom_shader()
+    }
+
     pub async fn new_for_hwnd(
         hwnd: isize,
         surface_offset_x: i32,
@@ -134,21 +106,24 @@ impl WgpuRenderer {
     ) -> Result<Self, Box<dyn std::error::Error>> {
         let wrapper = Arc::new(Win32WindowWrapper(hwnd));
 
+        // Use DX12 (DWM-native) but use synchronous enumerate_adapters() instead of
+        // async request_adapter(), which hangs waiting for Win32 messages that never
+        // arrive in the WorkerW embedded child window context.
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::all(),
+            backends: wgpu::Backends::DX12,
             ..Default::default()
         });
 
         let surface = instance.create_surface(wrapper.clone())?;
 
+        // Synchronous adapter enumeration - no message pump needed
         let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: Some(&surface),
-                force_fallback_adapter: false,
-            })
-            .await
-            .ok_or("No suitable GPU adapter found")?;
+            .enumerate_adapters(wgpu::Backends::DX12)
+            .into_iter()
+            .find(|a| a.is_surface_supported(&surface))
+            .ok_or("No DX12 adapter found that supports the surface")?;
+
+
 
         let (device, queue) = adapter
             .request_device(
@@ -224,7 +199,7 @@ impl WgpuRenderer {
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("Shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/base_texture.wgsl").into()),
         });
 
         let render_pipeline_layout =
@@ -319,58 +294,7 @@ impl WgpuRenderer {
             label: Some("uniform_bind_group"),
         });
 
-        let procedural_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Procedural Shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("procedural.wgsl").into()),
-        });
-
-        let procedural_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Procedural Pipeline Layout"),
-            bind_group_layouts: &[&uniform_bind_group_layout],
-            push_constant_ranges: &[],
-        });
-
-        let procedural_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Procedural Pipeline"),
-            layout: Some(&procedural_pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &procedural_shader,
-                entry_point: "vs_main",
-                buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2],
-                }],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &procedural_shader,
-                entry_point: "fs_main",
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: config.format,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: Some(wgpu::Face::Back),
-                polygon_mode: wgpu::PolygonMode::Fill,
-                unclipped_depth: false,
-                conservative: false,
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState {
-                count: 1,
-                mask: !0,
-                alpha_to_coverage_enabled: false,
-            },
-            multiview: None,
-            cache: None,
-        });
+        let shader_manager = ShaderManager::new(&device, &uniform_bind_group_layout, config.format);
 
         Ok(Self {
             surface,
@@ -387,11 +311,10 @@ impl WgpuRenderer {
             uniform_buffer,
             uniform_bind_group_layout,
             uniform_bind_group,
-            procedural_pipeline,
+            shader_manager,
             monitors: HashMap::new(),
             surface_offset_x,
             surface_offset_y,
-            has_custom_shader: false,
         })
     }
 
@@ -406,132 +329,11 @@ impl WgpuRenderer {
     }
 
     pub async fn update_shader_pipeline(&mut self, wgsl_code: &str) -> Result<(), String> {
-        self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        
-        let procedural_shader = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Custom Procedural Shader"),
-            source: wgpu::ShaderSource::Wgsl(wgsl_code.into()),
-        });
-
-        let procedural_pipeline_layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Procedural Pipeline Layout"),
-            bind_group_layouts: &[&self.uniform_bind_group_layout],
-            push_constant_ranges: &[],
-        });
-
-        let new_pipeline = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Procedural Pipeline"),
-            layout: Some(&procedural_pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &procedural_shader,
-                entry_point: "vs_main",
-                buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2],
-                }],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &procedural_shader,
-                entry_point: "fs_main",
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: self.config.format,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: Some(wgpu::Face::Back),
-                polygon_mode: wgpu::PolygonMode::Fill,
-                unclipped_depth: false,
-                conservative: false,
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState {
-                count: 1,
-                mask: !0,
-                alpha_to_coverage_enabled: false,
-            },
-            multiview: None,
-            cache: None,
-        });
-
-        if let Some(err) = self.device.pop_error_scope().await {
-            return Err(format!("Shader compilation failed: {:?}", err));
-        }
-
-        self.procedural_pipeline = new_pipeline;
-        self.has_custom_shader = true;
-        Ok(())
+        self.shader_manager.update_custom_shader(&self.device, &self.uniform_bind_group_layout, wgsl_code).await
     }
 
     pub async fn reset_shader_pipeline(&mut self) -> Result<(), String> {
-        self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        
-        let procedural_shader = self.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Procedural Shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("procedural.wgsl").into()),
-        });
-
-        let procedural_pipeline_layout = self.device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Procedural Pipeline Layout"),
-            bind_group_layouts: &[&self.uniform_bind_group_layout],
-            push_constant_ranges: &[],
-        });
-
-        let new_pipeline = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("Procedural Pipeline"),
-            layout: Some(&procedural_pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &procedural_shader,
-                entry_point: "vs_main",
-                buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Vertex>() as wgpu::BufferAddress,
-                    step_mode: wgpu::VertexStepMode::Vertex,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2],
-                }],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &procedural_shader,
-                entry_point: "fs_main",
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: self.config.format,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: Some(wgpu::Face::Back),
-                polygon_mode: wgpu::PolygonMode::Fill,
-                unclipped_depth: false,
-                conservative: false,
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState {
-                count: 1,
-                mask: !0,
-                alpha_to_coverage_enabled: false,
-            },
-            multiview: None,
-            cache: None,
-        });
-
-        if let Some(err) = self.device.pop_error_scope().await {
-            return Err(format!("Internal shader compilation failed: {:?}", err));
-        }
-
-        self.procedural_pipeline = new_pipeline;
-        self.has_custom_shader = false;
+        self.shader_manager.reset_shader();
         Ok(())
     }
 
@@ -595,7 +397,7 @@ impl WgpuRenderer {
                     render_pass.set_viewport(vx, vy, vw, vh, 0.0, 1.0);
                     
                     if mon.is_shader {
-                        render_pass.set_pipeline(&self.procedural_pipeline);
+                        render_pass.set_pipeline(self.shader_manager.get_current_pipeline());
                         render_pass.set_bind_group(0, &self.uniform_bind_group, &[]);
                     } else {
                         render_pass.set_pipeline(&self.render_pipeline);

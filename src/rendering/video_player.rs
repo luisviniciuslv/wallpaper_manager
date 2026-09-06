@@ -114,7 +114,7 @@ impl VideoPlayer {
         use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
         use windows::core::{Interface, PCWSTR};
 
-        crate::core::logger::log(&format!("Initializing VideoPlayer for: {}", path));
+        log::info!("Initializing VideoPlayer for: {}", path);
 
         let path_wide: Vec<u16> = OsStr::new(path)
             .encode_wide()
@@ -151,27 +151,25 @@ impl VideoPlayer {
                 MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, MFCreateAttributes,
             };
             let mut attributes = None;
-            if MFCreateAttributes(&mut attributes, 1).is_err() {
+            if let Err(e) = MFCreateAttributes(&mut attributes, 1) {
+                log::error!("MFCreateAttributes failed: {:?}", e);
                 return;
             }
             let attributes = attributes.unwrap();
             let _ = attributes.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1);
 
-            crate::core::logger::log("Thread Creating SourceReaderFromURL");
-            let reader_result = MFCreateSourceReaderFromURL(url, Some(&attributes));
-            if reader_result.is_err() {
-                crate::core::logger::log(&format!(
-                    "Thread MFCreateSourceReaderFromURL failed: {:?}",
-                    reader_result.err()
-                ));
-                return;
-            }
-            let reader = reader_result.unwrap();
+            log::info!("Thread Creating SourceReaderFromURL");
+            let reader = match MFCreateSourceReaderFromURL(url, Some(&attributes)) {
+                Ok(r) => r,
+                Err(e) => {
+                    log::error!("MFCreateSourceReaderFromURL failed: {:?}", e);
+                    return;
+                }
+            };
 
             let mut width = 0;
             let mut height = 0;
 
-            // Try to get native dimensions before setting RGB32
             if let Ok(native_type) =
                 reader.GetNativeMediaType(MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32, 0)
             {
@@ -186,16 +184,22 @@ impl VideoPlayer {
 
             let media_type = match MFCreateMediaType() {
                 Ok(mt) => mt,
-                Err(_) => return,
+                Err(e) => {
+                    log::error!("MFCreateMediaType failed: {:?}", e);
+                    return;
+                }
             };
             let _ = media_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video);
             let _ = media_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32);
 
-            let _ = reader.SetCurrentMediaType(
+            if let Err(e) = reader.SetCurrentMediaType(
                 MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32,
                 None,
                 &media_type,
-            );
+            ) {
+                log::error!("Thread SetCurrentMediaType failed: {:?}", e);
+                return;
+            }
 
             // Fallback if native type failed
             if width == 0 || height == 0 {
@@ -204,7 +208,7 @@ impl VideoPlayer {
             }
 
             *img_clone.lock().unwrap() = DynamicImage::new_rgba8(width, height);
-            crate::core::logger::log(&format!("Thread Video setup done: {}x{}", width, height));
+            log::info!("Thread Video setup done: {}x{}", width, height);
 
             let mut local_image = DynamicImage::new_rgba8(width, height);
 
@@ -224,7 +228,7 @@ impl VideoPlayer {
                 );
 
                 if result.is_err() {
-                    crate::core::logger::log("Thread ReadSample error, breaking");
+                    log::error!("Thread ReadSample error: {:?}", result.err());
                     break;
                 }
 
@@ -259,11 +263,11 @@ impl VideoPlayer {
                                 }
                                 decoded = true;
                             } else {
-                                crate::core::logger::log(&format!(
+                                log::warn!(
                                     "Thread Warning: Slice len {} is smaller than expected {}",
                                     slice.len(),
                                     expected_len
-                                ));
+                                );
                             }
                             let _ = buffer.Unlock();
                         }
@@ -280,7 +284,7 @@ impl VideoPlayer {
                     std::thread::sleep(Duration::from_millis(1));
                 }
             }
-            crate::core::logger::log("Video decode thread exiting");
+            log::info!("Video decode thread exiting");
         });
 
         Ok(Self {

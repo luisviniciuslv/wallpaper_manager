@@ -26,6 +26,9 @@ struct ShaderApp {
     rotation: f32,
     offset_x: f32,
     offset_y: f32,
+    glow: f32,
+    bloom: f32,
+    chromatic_aberration: f32,
     monitor_id: String,
 }
 
@@ -42,6 +45,9 @@ impl Default for ShaderApp {
             rotation: 0.0,
             offset_x: 0.0,
             offset_y: 0.0,
+            glow: 0.0,
+            bloom: 0.0,
+            chromatic_aberration: 0.0,
             monitor_id: "ALL".to_string(),
         }
     }
@@ -50,20 +56,22 @@ impl Default for ShaderApp {
 impl ShaderApp {
     fn send_shader_command(&self) {
         let cmd = format!(
-            "SET_SHADER|{}|{}|{}|{}|{}|{}|{}|{}|{},{},{}|{},{},{}|{}",
+            "SET_SHADER|{}|{}|{}|{}|{}|{}|{}|{}|{},{},{}|{},{},{}|{}|{}|{}|{}",
             self.mode, self.speed, self.scale, self.complexity,
             self.intensity, self.rotation, self.offset_x, self.offset_y,
             self.color_a[0], self.color_a[1], self.color_a[2],
             self.color_b[0], self.color_b[1], self.color_b[2],
+            self.glow, self.bloom, self.chromatic_aberration,
             self.monitor_id
         );
         
         let path_str = format!(
-            "SHADER|{}|{}|{}|{}|{}|{}|{}|{}|{},{},{}|{},{},{}",
+            "SHADER|{}|{}|{}|{}|{}|{}|{}|{}|{},{},{}|{},{},{}|{}|{}|{}",
             self.mode, self.speed, self.scale, self.complexity,
             self.intensity, self.rotation, self.offset_x, self.offset_y,
             self.color_a[0], self.color_a[1], self.color_a[2],
-            self.color_b[0], self.color_b[1], self.color_b[2]
+            self.color_b[0], self.color_b[1], self.color_b[2],
+            self.glow, self.bloom, self.chromatic_aberration
         );
 
         let mut cfg = crate::core::config::AppConfig::load();
@@ -127,22 +135,30 @@ impl eframe::App for ShaderApp {
             });
 
             if ui.button("🎲 Randomize Parameters").clicked() {
-                // Pseudo-random generation based on std::time
-                let time = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros();
-                let rand_f32 = |seed: u128, min: f32, max: f32| -> f32 {
-                    let r = ((seed.wrapping_mul(16807) % 2147483647) as f32) / 2147483647.0;
-                    min + r * (max - min)
+                // Pseudo-random generation using a stateful LCG
+                let mut state = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros() as u64;
+                let mut next_f32 = || -> f32 {
+                    state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    let r = (state >> 32) as u32;
+                    (r as f32) / (std::u32::MAX as f32)
                 };
                 
-                self.speed = rand_f32(time, 0.1, 10.0);
-                self.scale = rand_f32(time + 1, 0.5, 10.0);
-                self.complexity = rand_f32(time + 2, 1.0, 15.0);
-                self.intensity = rand_f32(time + 3, 0.2, 2.0);
-                self.rotation = rand_f32(time + 4, 0.0, 360.0);
-                self.offset_x = rand_f32(time + 5, -5.0, 5.0);
-                self.offset_y = rand_f32(time + 6, -5.0, 5.0);
-                self.color_a = [rand_f32(time + 7, 0.0, 1.0), rand_f32(time + 8, 0.0, 1.0), rand_f32(time + 9, 0.0, 1.0)];
-                self.color_b = [rand_f32(time + 10, 0.0, 1.0), rand_f32(time + 11, 0.0, 1.0), rand_f32(time + 12, 0.0, 1.0)];
+                let mut rand_f32 = |min: f32, max: f32| -> f32 {
+                    min + next_f32() * (max - min)
+                };
+                
+                self.speed = rand_f32(0.1, 10.0);
+                self.scale = rand_f32(0.5, 10.0);
+                self.complexity = rand_f32(1.0, 15.0);
+                self.intensity = rand_f32(0.2, 2.0);
+                self.rotation = rand_f32(0.0, 360.0);
+                self.offset_x = rand_f32(-5.0, 5.0);
+                self.offset_y = rand_f32(-5.0, 5.0);
+                self.color_a = [rand_f32(0.0, 1.0), rand_f32(0.0, 1.0), rand_f32(0.0, 1.0)];
+                self.color_b = [rand_f32(0.0, 1.0), rand_f32(0.0, 1.0), rand_f32(0.0, 1.0)];
+                self.glow = rand_f32(0.0, 1.0);
+                self.bloom = rand_f32(0.0, 1.0);
+                self.chromatic_aberration = rand_f32(0.0, 0.1);
                 changed = true;
             }
 
@@ -155,6 +171,9 @@ impl eframe::App for ShaderApp {
             changed |= ui.add(egui::Slider::new(&mut self.rotation, 0.0..=360.0).text("Rotation")).changed();
             changed |= ui.add(egui::Slider::new(&mut self.offset_x, -10.0..=10.0).text("Offset X")).changed();
             changed |= ui.add(egui::Slider::new(&mut self.offset_y, -10.0..=10.0).text("Offset Y")).changed();
+            changed |= ui.add(egui::Slider::new(&mut self.glow, 0.0..=2.0).text("Glow")).changed();
+            changed |= ui.add(egui::Slider::new(&mut self.bloom, 0.0..=2.0).text("Bloom")).changed();
+            changed |= ui.add(egui::Slider::new(&mut self.chromatic_aberration, 0.0..=0.2).text("Chromatic Aberration")).changed();
 
             ui.horizontal(|ui| {
                 ui.label("Color A:");
@@ -176,21 +195,23 @@ impl eframe::App for ShaderApp {
             ui.label("Pode copiar para compartilhar, ou colar um código aqui e apertar Enter para aplicar:");
             
             let mut config_str = format!(
-                "SHADER|{}|{:.2}|{:.2}|{:.2}|{:.2}|{:.2}|{:.2}|{:.2}|{:.3},{:.3},{:.3}|{:.3},{:.3},{:.3}",
+                "SHADER|{}|{:.2}|{:.2}|{:.2}|{:.2}|{:.2}|{:.2}|{:.2}|{:.3},{:.3},{:.3}|{:.3},{:.3},{:.3}|{:.2}|{:.2}|{:.3}",
                 self.mode, self.speed, self.scale, self.complexity,
                 self.intensity, self.rotation, self.offset_x, self.offset_y,
                 self.color_a[0], self.color_a[1], self.color_a[2],
-                self.color_b[0], self.color_b[1], self.color_b[2]
+                self.color_b[0], self.color_b[1], self.color_b[2],
+                self.glow, self.bloom, self.chromatic_aberration
             );
 
             let response = ui.add(egui::TextEdit::multiline(&mut config_str).desired_width(f32::INFINITY));
             
             if response.changed() && config_str.starts_with("SHADER|") {
                 let parts: Vec<&str> = config_str.split('|').collect();
-                if parts.len() >= 11 {
-                    if let (Ok(m), Ok(sp), Ok(sc), Ok(co), Ok(in_), Ok(ro), Ok(ox), Ok(oy)) = (
+                if parts.len() >= 14 {
+                    if let (Ok(m), Ok(sp), Ok(sc), Ok(co), Ok(in_), Ok(ro), Ok(ox), Ok(oy), Ok(gl), Ok(bl), Ok(ca_b)) = (
                         parts[1].parse::<u32>(), parts[2].parse::<f32>(), parts[3].parse::<f32>(), parts[4].parse::<f32>(),
-                        parts[5].parse::<f32>(), parts[6].parse::<f32>(), parts[7].parse::<f32>(), parts[8].parse::<f32>()
+                        parts[5].parse::<f32>(), parts[6].parse::<f32>(), parts[7].parse::<f32>(), parts[8].parse::<f32>(),
+                        parts[11].parse::<f32>(), parts[12].parse::<f32>(), parts[13].parse::<f32>()
                     ) {
                         self.mode = m;
                         self.speed = sp;
@@ -200,6 +221,9 @@ impl eframe::App for ShaderApp {
                         self.rotation = ro;
                         self.offset_x = ox;
                         self.offset_y = oy;
+                        self.glow = gl;
+                        self.bloom = bl;
+                        self.chromatic_aberration = ca_b;
                         
                         let parse_color = |s: &str| -> Option<[f32; 3]> {
                             let c: Vec<f32> = s.split(',').filter_map(|x| x.parse::<f32>().ok()).collect();

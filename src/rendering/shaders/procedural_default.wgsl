@@ -1,15 +1,22 @@
 struct Uniforms {
+    resolution: vec2<f32>,
     time: f32,
     mode: u32,
-    resolution: vec2<f32>,
+    speed: f32,
     scale: f32,
     complexity: f32,
     intensity: f32,
     rotation: f32,
-    color_a: vec3<f32>,
     offset_x: f32,
-    color_b: vec3<f32>,
     offset_y: f32,
+    _padding: f32,
+    _padding_extra: f32,
+    color_a: vec4<f32>,
+    color_b: vec4<f32>,
+    glow: f32,
+    bloom: f32,
+    chromatic_aberration: f32,
+    _padding2: f32,
 }
 
 @group(0) @binding(0) var<uniform> uniforms: Uniforms;
@@ -103,15 +110,15 @@ fn SO() -> vec2<f32> {
 
 // ---- Colors ----
 fn palette(t: f32) -> vec3<f32> {
-    let c = mix(uniforms.color_a, uniforms.color_b, smoothstep(0.0, 1.0, t));
+    let c = mix(uniforms.color_a.rgb, uniforms.color_b.rgb, smoothstep(0.0, 1.0, t));
     return c;
 }
 
 fn paletteCyc(t: f32) -> vec3<f32> {
     let ft = fract(t);
     let x = ft * 2.0;
-    var c = mix(uniforms.color_a, uniforms.color_b, smoothstep(0.0, 1.0, x));
-    c = mix(c, uniforms.color_a, smoothstep(1.0, 2.0, x));
+    var c = mix(uniforms.color_a.rgb, uniforms.color_b.rgb, smoothstep(0.0, 1.0, x));
+    c = mix(c, uniforms.color_a.rgb, smoothstep(1.0, 2.0, x));
     return c;
 }
 
@@ -267,6 +274,8 @@ fn sceneRays(uv: vec2<f32>) -> vec3<f32> {
     let ang = atan2(dir.x, -dir.y);
     let r = length(dir);
 
+    let color_a = uniforms.color_a.rgb;
+    let color_b = uniforms.color_b.rgb;
     let lines = uniforms.scale;
     let warp = uniforms.complexity * 0.1;
     let lt = LT();
@@ -441,7 +450,7 @@ fn sceneFractal(uv: vec2<f32>) -> vec3<f32> {
         d = pow(0.01 / max(d, 0.001), 1.2) * uniforms.intensity;
         
         let mix_val = sin(uniforms.time * 0.2 + f32(i)) * 0.5 + 0.5;
-        let layer_col = mix(uniforms.color_a, uniforms.color_b, mix_val) * d;
+        let layer_col = mix(uniforms.color_a.rgb, uniforms.color_b.rgb, mix_val) * d;
         col = col + layer_col;
     }
     return col;
@@ -461,8 +470,8 @@ fn sceneNeonGrid(uv: vec2<f32>) -> vec3<f32> {
         // Sky or sun
         let r = length(centered_uv - vec2<f32>(uniforms.offset_x * 0.1, horizon + 0.3));
         let sun = smoothstep(0.25, 0.23, r);
-        let sun_color = mix(uniforms.color_b, uniforms.color_a, centered_uv.y * 2.0);
-        let glow = exp(-r * 3.0) * uniforms.intensity * uniforms.color_a;
+        let sun_color = mix(uniforms.color_b.rgb, uniforms.color_a.rgb, centered_uv.y * 2.0);
+        let glow = exp(-r * 3.0) * uniforms.intensity * uniforms.color_a.rgb;
         return mix(bg, sun_color, sun) + glow;
     }
     
@@ -485,7 +494,7 @@ fn sceneNeonGrid(uv: vec2<f32>) -> vec3<f32> {
     
     // Distance fog
     let fog = smoothstep(0.0, 0.5, ground_y);
-    let grid_color = uniforms.color_a * grid * fog * uniforms.intensity;
+    let grid_color = uniforms.color_a.rgb * grid * fog * uniforms.intensity;
     
     return bg + grid_color;
 }
@@ -516,9 +525,9 @@ fn sceneVoronoiWater(uv: vec2<f32>) -> vec3<f32> {
     let v2 = voronoi(p * 1.5 - uniforms.time * 0.3 + 10.0);
     
     let caustics = pow(abs(v1 - v2), 2.0) * uniforms.intensity * max(uniforms.complexity, 1.0);
-    let caustic_color = uniforms.color_a * caustics;
+    let caustic_color = uniforms.color_a.rgb * caustics;
     
-    let depth_color = uniforms.color_b * (1.0 - v1 * 0.5);
+    let depth_color = uniforms.color_b.rgb * (1.0 - v1 * 0.5);
     
     return depth_color + caustic_color;
 }
@@ -535,7 +544,7 @@ fn sceneCosmicPlasma(uv: vec2<f32>) -> vec3<f32> {
     for (var i: u32 = 0u; i < u32(clamp(uniforms.complexity, 1.0, 10.0)); i = i + 1u) {
         let n = fbm(p * f + t * 0.2);
         p = p + vec2<f32>(sin(n * 6.28 + t), cos(n * 6.28 - t)) * uniforms.intensity * 0.1;
-        col = col + mix(uniforms.color_b, uniforms.color_a, n) * amp;
+        col = col + mix(uniforms.color_b.rgb, uniforms.color_a.rgb, n) * amp;
         amp = amp * 0.5;
         f = f * 2.0;
     }
@@ -543,36 +552,85 @@ fn sceneCosmicPlasma(uv: vec2<f32>) -> vec3<f32> {
     return col * uniforms.intensity;
 }
 
-@fragment
-fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+fn get_scene_color(uv: vec2<f32>) -> vec3<f32> {
     var col = vec3<f32>(0.0);
     
     if (uniforms.mode == 0u) {
-        col = sceneChrome(in.tex_coords);
+        col = sceneChrome(uv);
     } else if (uniforms.mode == 1u) {
-        col = sceneSilk(in.tex_coords);
+        col = sceneSilk(uv);
     } else if (uniforms.mode == 2u) {
-        col = sceneBloom(in.tex_coords);
+        col = sceneBloom(uv);
     } else if (uniforms.mode == 3u) {
-        col = sceneAura(in.tex_coords);
+        col = sceneAura(uv);
     } else if (uniforms.mode == 4u) {
-        col = sceneRays(in.tex_coords);
+        col = sceneRays(uv);
     } else if (uniforms.mode == 5u) {
-        col = sceneHalftone(in.tex_coords);
+        col = sceneHalftone(uv);
     } else if (uniforms.mode == 6u) {
-        col = sceneGlyphs(in.tex_coords);
+        col = sceneGlyphs(uv);
     } else if (uniforms.mode == 7u) {
-        col = sceneReeded(in.tex_coords);
+        col = sceneReeded(uv);
     } else if (uniforms.mode == 8u) {
-        col = sceneMosaic(in.tex_coords);
+        col = sceneMosaic(uv);
     } else if (uniforms.mode == 9u) {
-        col = sceneFractal(in.tex_coords);
+        col = sceneFractal(uv);
     } else if (uniforms.mode == 10u) {
-        col = sceneNeonGrid(in.tex_coords);
+        col = sceneNeonGrid(uv);
     } else if (uniforms.mode == 11u) {
-        col = sceneVoronoiWater(in.tex_coords);
+        col = sceneVoronoiWater(uv);
     } else {
-        col = sceneCosmicPlasma(in.tex_coords);
+        col = sceneCosmicPlasma(uv);
+    }
+    
+    return col;
+}
+
+fn get_base_color(uv: vec2<f32>) -> vec3<f32> {
+    if (uniforms.chromatic_aberration > 0.0) {
+        let max_offset = 0.04 * uniforms.chromatic_aberration;
+        let dir = uv - 0.5;
+        let r_uv = uv - dir * max_offset;
+        let g_uv = uv;
+        let b_uv = uv + dir * max_offset;
+        
+        let r = get_scene_color(r_uv).r;
+        let g = get_scene_color(g_uv).g;
+        let b = get_scene_color(b_uv).b;
+        return vec3<f32>(r, g, b);
+    } else {
+        return get_scene_color(uv);
+    }
+}
+
+@fragment
+fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+    let uv = in.tex_coords;
+    var col = get_base_color(uv);
+    
+    if (uniforms.bloom > 0.0) {
+        var bloom_col = vec3<f32>(0.0);
+        let radius = 0.03 * uniforms.bloom;
+        let samples = 6; // 6 amostras para equilibrar performance e beleza
+        for (var i: i32 = 0; i < samples; i = i + 1) {
+            let angle = f32(i) * 6.28318530718 / f32(samples);
+            let offset = vec2<f32>(cos(angle), sin(angle)) * radius;
+            
+            // Avalia a cena com offset. Apenas a luz alta vaza (Threshold)
+            let sample_col = get_base_color(uv + offset);
+            let lum = dot(sample_col, vec3<f32>(0.299, 0.587, 0.114));
+            if (lum > 0.4) {
+                bloom_col = bloom_col + sample_col;
+            }
+        }
+        bloom_col = bloom_col / f32(samples);
+        col = col + bloom_col * uniforms.bloom * 1.5;
+    }
+    
+    if (uniforms.glow > 0.0) {
+        let lum = dot(col, vec3<f32>(0.299, 0.587, 0.114));
+        // Adiciona um clareamento suave e reforça as cores
+        col = col + col * uniforms.glow * lum * 2.5;
     }
     
     return vec4<f32>(clamp(col, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
